@@ -136,6 +136,30 @@ pub struct Args {
     #[arg(long)]
     pub seed: Option<u64>,
 
+    /// Avoid placing solvent inside a membrane.
+    ///
+    /// No solvent will be placed within the thickness of the provided membrane.
+    ///
+    /// The membrane geometry will be read from the provided hagelslag leaflet
+    /// points file (e.g., leaflets.ply).
+    ///
+    /// By default, the thickness of the membrane indicated in the leaflet
+    /// points file is used to inform the cutoff around the membrane medial.
+    ///
+    /// To manually overwrite this value, you can set the thickness in nm of the
+    /// avoidance region around the membrane medial after the path, seperated by
+    /// a colon.
+    ///
+    ///     <leaflet-points-path>:<avoidance-thickness>
+    ///
+    /// For example, if we have a membrane with an indicated 4 nm thickness in
+    /// the leaflet points file, we may find we want to place no solvent within
+    /// a 3.3 nm region around the medial surface. In that case, we can use
+    ///
+    ///     <leaflets-points-path>:3.3
+    #[arg(long)]
+    pub avoid_membrane: Option<AvoidMembraneConfig>,
+
     /// If the solvent template contains velocity information, write these velocities to the output
     /// file.
     #[arg(long, default_value_t)]
@@ -193,7 +217,7 @@ pub enum BoundaryMode {
     Grow,
 }
 
-#[derive(Debug, Default, Clone, ValueEnum, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, ValueEnum, PartialEq, Eq)]
 pub enum PeriodicMode {
     /// Include the periodic images of the structure when checking whether a solvent spot is
     /// occupied.
@@ -423,4 +447,27 @@ pub enum SortBehavior {
     Alphabetical,
     RevAlphabetical,
     No,
+}
+
+#[derive(Debug, Clone)]
+pub struct AvoidMembraneConfig {
+    pub path: PathBuf,
+    /// Manually set thickness of the avoidance region around the medial of this
+    /// membrane in nm.
+    pub thickness: Option<f32>,
+}
+
+impl FromStr for AvoidMembraneConfig {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let mut words = s.split(':');
+        let path = words.next().ok_or("expected a path")?.into();
+        let thickness = words
+            .next()
+            .map(f32::from_str)
+            .transpose()
+            .map_err(|e| format!("could not parse membrane thickness value: {e}"))?;
+        Ok(Self { path, thickness })
+    }
 }

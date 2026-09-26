@@ -3,6 +3,7 @@ use glam::{UVec3, Vec3};
 
 use crate::convert::Convert;
 use crate::cookies::Cookies;
+use crate::leaflets::Leaflets;
 use crate::placement::PlaceMap;
 use crate::placement::iter_3d;
 use crate::structure::{BoxVecsExtension, Structure};
@@ -13,6 +14,7 @@ use crate::{BoundaryMode, PeriodicMode};
 #[allow(clippy::too_many_arguments)]
 pub fn solvate<'sol>(
     structure: &mut Structure,
+    mut leaflets: Option<Leaflets>,
     solvent: Water,
     cutoff: f32,
     solvent_cutoff: f32,
@@ -43,6 +45,11 @@ pub fn solvate<'sol>(
                 for bead in &mut structure.atoms {
                     bead.position += offset.convert();
                 }
+                if let Some(leaflets) = leaflets.as_mut() {
+                    for point in &mut leaflets.points {
+                        point.position += offset;
+                    }
+                }
 
                 eprintln!("\tCentered structure in expanded box.");
             }
@@ -58,6 +65,10 @@ pub fn solvate<'sol>(
         }
     }
 
+    // Square to avoid taking the square root of the distances.
+    let cutoff2 = cutoff.powi(2);
+    let leaflet_cutoff2 = leaflets.as_ref().map(|l| l.thickness * 0.5).unwrap_or_default().powi(2);
+
     // Cut the input structure into cell-sized cookies that are ordered in the same manner as the
     // solvent placement map is.
     if !ignore.is_empty() {
@@ -66,7 +77,11 @@ pub fn solvate<'sol>(
     }
     eprint!("\tCutting cookies... ");
     let start = std::time::Instant::now();
-    let cookies = Cookies::new(structure, ignore, cookie_size, dimensions, cutoff, periodic_mode);
+    let cookies =
+        Cookies::from_structure(structure, ignore, cookie_size, dimensions, cutoff, periodic_mode);
+    let leaflets_cookies = leaflets
+        .map(|leaflets| Cookies::from_leaflets(&leaflets, cookie_size, dimensions, periodic_mode));
+    let leaflets_cookies = leaflets_cookies.as_ref();
     eprintln!("Took {:.3} s.", start.elapsed().as_secs_f32());
 
     // For each location of a solvent box, go through each of the solvent bead positions and see
@@ -75,15 +90,19 @@ pub fn solvate<'sol>(
     eprint!("\tChecking solvent collisions... ");
     let start = std::time::Instant::now();
     let mut placemap = PlaceMap::new(solvent, dimensions);
-    let cutoff2 = cutoff.powi(2); // Square to avoid taking the square root of the distances.
     for cell_pos in iter_3d(dimensions) {
         let cookie = cookies.get(cell_pos).unwrap(); // We are sure there is a cookie here.
-        if cookie.is_empty() {
-            // If the cookie does not contain any structure beads, we can just skip
+        let leaflet_cookie = leaflets_cookies.map(|c| c.get(cell_pos).unwrap());
+        if cookie.is_empty() && leaflet_cookie.is_some_and(|c| c.is_empty()) {
+            // If the structure and leaflets cookies does not contain any structure beads, we can just skip
             // measuring any distances.
             continue;
         }
-        let translation = cookies.offset(cell_pos);
+        let translation = cookies.offset(cell_pos); // This is the same for the structure and leaflets cookies.
+        if let Some(leaflets_cookies) = leaflets_cookies {
+            // TODO: This check can go later but I want to know first.
+            assert_eq!(translation, leaflets_cookies.offset(cell_pos));
+        }
         // TODO: This is a bit dirty but necessary for the time being because we are iterating over
         // something that we also need to modify.
         let p = placemap.all_positions().to_vec();
@@ -98,6 +117,14 @@ pub fn solvate<'sol>(
                 if solvent_pos.distance_squared(cookie_bead) < cutoff2 {
                     collision = true;
                     break;
+                }
+            }
+            if let Some(leaflet_cookie) = leaflet_cookie {
+                for &cookie_point in leaflet_cookie {
+                    if solvent_pos.distance_squared(cookie_point) < leaflet_cutoff2 {
+                        collision = true;
+                        break;
+                    }
                 }
             }
             if collision {

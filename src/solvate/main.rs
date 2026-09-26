@@ -5,6 +5,7 @@ use anyhow::Context;
 use args::SortBehavior;
 use clap::Parser;
 use eightyseven::reader::ReadGro;
+use glam::Vec3;
 use rand::SeedableRng;
 
 use crate::args::Args;
@@ -16,6 +17,7 @@ use crate::substitute::substitute;
 mod args;
 mod convert;
 mod cookies;
+mod leaflets;
 mod placement;
 mod solvate;
 mod structure;
@@ -38,11 +40,49 @@ fn main() -> anyhow::Result<()> {
         .with_context(|| format!("Failed to open structure {input_path:?}"))?;
     eprintln!("Took {:.3} s.", start.elapsed().as_secs_f32());
 
+    let leaflets =
+        config
+            .avoid_membrane
+            .map(|config| {
+                let path = &config.path;
+                let thickness = config.thickness;
+                eprintln!("Loading leaflet points {path:?}...");
+                leaflets::Leaflets::from_ply(&path)
+                .map(|mut leaflets| {
+                    eprintln!(
+                        "Loaded {npoints} points with an indicated thickness of {thickness} nm.",
+                        npoints = leaflets.points.len(),
+                        thickness = leaflets.thickness,
+                    );
+                    if let Some(thickness ) = thickness {
+                        eprintln!("Thickness of the avoided region around the membrane \
+                            medial was manually set to {thickness} nm.");
+                        leaflets.thickness = thickness;
+                    }
+                    let leaflets_box = leaflets.dimensions;
+                    let structure_box = structure.boxvecs.as_vec3();
+                    let diff = structure_box - leaflets_box;
+                    // The box dimensions must be within 1 Å of each other.
+                    const TOLERANCE: f32 = 0.1; // nm.
+                    if diff.abs().cmpgt(Vec3::splat(TOLERANCE)).any() {
+                        anyhow::bail!(
+                            "Structure ({leaflets_box:?} nm) and leaflets ({structure_box:?} nm) \
+                            box dimensions do not match"
+                        )
+                    }
+                    Ok(leaflets)
+                })
+                .context(format!("Could not parse leaflet points file at {path:?}."))
+                .flatten()
+            })
+            .transpose()?;
+
     eprintln!("Solvating...");
     let start = std::time::Instant::now();
     let solvent = config.water_type.into();
     let mut placemap = solvate(
         &mut structure,
+        leaflets,
         solvent,
         cutoff,
         solvent_cutoff,
