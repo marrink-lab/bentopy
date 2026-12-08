@@ -120,7 +120,18 @@ def mask(args):
             nodes = set(containment.voxel_containment.nodes) - negative_root_nodes
         else:
             nodes = containment.voxel_containment.nodes
-        labels = containment.voxel_containment.components_grid
+
+        # Make sure that we write out a labels gro file with min_size applied.
+        if args.min_size is not None:
+            # Since the min_size-applied compartments is just a view, we need
+            # to make an actual instance with this view concretely applied.
+            # Laziness yay?
+            labels = np.zeros_like(containment.voxel_containment.components_grid)
+            for node in nodes:
+                labels[containment.voxel_containment.get_voxel_mask([node])] = node
+        else:
+            labels = containment.voxel_containment.components_grid
+
         labels_u = voxels_to_universe(labels, nodes=list(nodes), universe=u)
         assert labels_u is not None
         assert labels_u.atoms is not None
